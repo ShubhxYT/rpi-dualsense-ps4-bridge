@@ -1,0 +1,16 @@
+[Unit]
+Description=PS5 controller live input tester
+After=network-online.target bluetooth.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+SupplementaryGroups=input
+WorkingDirectory=/home/pi/ps5-controller-ui
+ExecStart=/home/pi/.venvs/ps5-controller-ui/bin/python controller_test_server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

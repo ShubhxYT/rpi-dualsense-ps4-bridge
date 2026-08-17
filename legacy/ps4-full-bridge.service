@@ -1,0 +1,15 @@
+[Unit]
+Description=Authenticated DualSense to PS4 FunctionFS bridge
+After=bluetooth.service local-fs.target sys-kernel-config.mount
+Conflicts=ps4-controller-gadget.service ps4-controller-bridge.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/lib/ps4-full-bridge/setup_full_gadget.sh
+ExecStart=/usr/bin/python3 /usr/local/lib/ps4-full-bridge/ps4_full_bridge.py
+ExecStopPost=/usr/local/lib/ps4-full-bridge/cleanup_full_gadget.sh
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

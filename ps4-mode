@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+  ffsds4)
+    systemctl disable --now ps4-full-bridge.service ps4-controller-bridge.service ps4-controller-gadget.service
+    systemctl enable --now ps4-ffsds4-bridge.service
+    ;;
+  full)
+    systemctl disable --now ps4-ffsds4-bridge.service ps4-controller-bridge.service ps4-controller-gadget.service
+    if test -e /sys/kernel/config/usb_gadget/ps4_bridge/UDC; then
+      printf '\n' > /sys/kernel/config/usb_gadget/ps4_bridge/UDC
+    fi
+    if ! systemctl enable --now ps4-full-bridge.service; then
+      systemctl enable --now ps4-controller-gadget.service ps4-controller-bridge.service
+      exit 1
+    fi
+    ;;
+  basic)
+    systemctl disable --now ps4-ffsds4-bridge.service ps4-full-bridge.service
+    systemctl enable --now ps4-controller-gadget.service ps4-controller-bridge.service
+    ;;
+  status)
+    systemctl --no-pager --full status ps4-ffsds4-bridge.service ps4-full-bridge.service ps4-controller-gadget.service ps4-controller-bridge.service || true
+    ;;
+  *)
+    echo 'usage: ps4-mode {ffsds4|full|basic|status}' >&2
+    exit 2
+    ;;
+esac
