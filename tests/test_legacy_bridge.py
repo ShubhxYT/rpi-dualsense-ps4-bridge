@@ -5,8 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-ROOT = Path(__file__).parent
-spec = importlib.util.spec_from_file_location("bridge", ROOT / "ps4_full_bridge.py")
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("legacy_bridge", ROOT / "legacy" / "ps4_full_bridge.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 

@@ -1,7 +1,7 @@
 [Unit]
+# Reference only: the installer renders the production unit dynamically.
 Description=PS5 controller live input tester
-After=network-online.target bluetooth.service
-Wants=network-online.target
+After=bluetooth.service
 
 [Service]
 Type=simple

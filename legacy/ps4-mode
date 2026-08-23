@@ -1,4 +1,5 @@
 #!/bin/sh
+# Legacy multi-mode helper retained for recovery; not installed by install.sh.
 set -eu
 
 case "${1:-}" in

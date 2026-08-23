@@ -15,5 +15,6 @@ The source `serial.txt` is GP2040-CE's 16-character hexadecimal representation.
 The converter pads it to 32 hexadecimal characters and decodes it to the
 16-byte binary identity field before combining the files.
 
-The previous `ps4-full-bridge.service` remains installed as the rollback
-target. Only one USB gadget service may be enabled or active at a time.
+The earlier experimental implementation and recovery helper are retained under
+`legacy/`. They are not installed on a clean image. Only one USB gadget service
+may be enabled or active at a time.

@@ -30,8 +30,3 @@ ds4key.bin
 # Local deployment snapshots
 *-snapshots/
 backups/
-
-# Local planning workflow
-task_plan.md
-findings.md
-progress.md
