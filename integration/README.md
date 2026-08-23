@@ -5,6 +5,11 @@ while keeping their processes, Python environments, and single-owner USB
 gadgets isolated. It avoids live SD-card repartitioning and makes the selected
 mode persistent across reboot.
 
+Before changing shared hardware or adding another project, read
+[`PI_PROJECTS_HANDOFF.md`](PI_PROJECTS_HANDOFF.md). It records resource
+ownership, transition ordering, recovery behavior, e-ink ownership, and the
+rules a future integration must preserve.
+
 Install the PS4 project without activating its services:
 
 ```sh
@@ -55,3 +60,9 @@ dependency because this proxy talks only to localhost.
 The mode manager also owns the standalone `dnsmasq` service. It runs only in
 MR Star mode, after `usb0` exists, and provides DHCP without opening DNS port
 53. Pi-hole is not required.
+
+The shared `mr-star-eink.service` remains active in both modes and is provided
+by the MR Star project. Its PS4 screen shows the active management network and
+address, USB host state, bridge state, controller connection, and input gate.
+The PS4 bridge repository deliberately does not duplicate the Waveshare driver
+or the MR Star display implementation.

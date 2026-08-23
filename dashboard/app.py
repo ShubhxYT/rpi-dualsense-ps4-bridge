@@ -185,7 +185,10 @@ def controller_tester() -> None:
 def controller_vibration_test() -> None:
     """Render manual rumble controls; this does not consume PS4 output."""
     st.subheader("Controller vibration test")
-    st.caption("Send a short classic-rumble test directly to the connected DualSense. PS4 vibration forwarding is not enabled yet.")
+    st.caption(
+        "Send a short classic-rumble test directly to the connected DualSense. "
+        "PS4 game vibration is forwarded automatically by the bridge."
+    )
     if not controller_state().connected:
         st.warning("Connect the DualSense before running a vibration test.")
         return

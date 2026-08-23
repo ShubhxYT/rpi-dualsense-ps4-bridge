@@ -16,13 +16,22 @@ neutral controller state until Bluetooth input becomes available.
 - Authenticated third-party PS4 controller emulation over USB FunctionFS.
 - Face buttons, D-pad, sticks, triggers, shoulder buttons, PS, Create,
   Options, L3/R3, and touchpad click.
+- One- and two-finger DualSense touch contacts translated to native DS4 touch
+  frames, including contact IDs, release events, and `1920×1080` to
+  `1920×942` coordinate scaling.
+- PS4 game vibration forwarded from DS4 output report `0x05` to the DualSense
+  light and heavy motors.
 - Continuous neutral USB reports when the DualSense is disconnected.
 - PS4 authentication beyond the usual eight-minute grace period.
-- Web dashboard on port 80 with a low-latency live controller tester.
+- Web dashboard on port 80 with low-latency button, stick, trigger, touchpad,
+  and manual vibration tests.
 - Runtime input gate: block all PS4 inputs without disconnecting USB or
   interrupting authentication.
 - Persistent systemd startup; the input gate defaults to **enabled** on every
   boot.
+- Optional transactional MR Star/PS4 integration with USB ownership guards,
+  rollback, a local-only PS4 hotspot, temporary normal-Wi-Fi override, shared
+  port-80 routing, and a mode-aware e-ink display.
 - The earlier experimental bridge modes remain in the repository for recovery
   and comparison; the installer deploys only the validated authenticated mode.
 
@@ -95,18 +104,26 @@ bridge for the next boot but does not attempt to start it before the UDC exists.
 
 ```mermaid
 flowchart LR
-    DS["DualSense<br/>Bluetooth"] --> EV["Linux evdev"]
-    EV --> AD["DualSense adapter"]
+    DS["DualSense<br/>Bluetooth"] --> EV0["event0<br/>buttons + axes"]
+    DS --> EV2["event2<br/>two-contact touchpad"]
+    EV0 --> AD["DualSense adapter"]
+    EV2 --> AD
     AD --> FFS["ffsds4<br/>reports + RSA auth"]
     FFS --> USB["FunctionFS / ConfigFS"]
     USB --> HOST["PS4 or USB host"]
+    HOST -->|"DS4 output 0x05"| FB["Rumble forwarder"]
+    FB --> DS
     UI["Streamlit dashboard"] --> GATE["Runtime input gate"]
+    UI --> TEST["Live input + vibration tests"]
+    UI --> MODE["Fixed mode/network commands"]
     GATE --> AD
 ```
 
-The dashboard changes only the runtime gate. Switching it off immediately
-sends a neutral report, while the USB device stays connected and continues to
-answer authentication requests.
+Switching the runtime gate off immediately sends a neutral report, including
+released touch contacts, while the USB device stays connected and continues to
+answer authentication requests. Dashboard mode/network controls are present
+only when the optional dual-project integration is installed; they invoke a
+small fixed sudo command allowlist and cannot execute arbitrary commands.
 
 ## Repository layout
 
@@ -115,6 +132,7 @@ answer authentication requests.
 ├── bridge/       # Primary ffsds4 adapter and credential converter
 ├── dashboard/    # Bluetooth UI, live tester, and nginx configuration
 ├── examples/     # Reference deployment files for manual installations
+├── integration/  # MR Star/PS4 mode manager, hotspot, USB ECM, and handoff guide
 ├── legacy/       # Retained experimental bridge and recovery tools
 ├── tests/        # Installer and legacy protocol tests
 ├── install.sh    # Runnable sudo-aware launcher
@@ -142,7 +160,7 @@ The tested installation uses:
 
 ```sh
 sudo apt install bluez git nginx python3-venv python3-pycryptodome \
-  libaio1t64 libaio-dev python3-yappi
+  python3-evdev libaio1t64 libaio-dev python3-yappi
 ```
 
 USB peripheral mode must be enabled at boot. On the tested Pi:
@@ -226,6 +244,15 @@ http://<pi-ip>/
 Hold **PS + Create** to put the DualSense into pairing mode, scan for nearby
 devices, then pair, trust, and connect it.
 
+### Live controller and vibration tests
+
+Start **Live controller test** to inspect buttons, triggers, sticks, and up to
+two touch contacts without changing the PS4 report path. The touch surface uses
+the DualSense's native `1920×1080` coordinate space. The manual vibration
+buttons send short light-motor, heavy-motor, or combined effects directly to
+the connected controller; they are independent of automatic PS4 rumble
+forwarding.
+
 ### PS4 USB input toggle
 
 The sidebar toggle writes a runtime-only state to:
@@ -242,9 +269,20 @@ The sidebar toggle writes a runtime-only state to:
 The toggle does not unbind the USB gadget, stop authentication, or power off
 Bluetooth.
 
+### Dual-project sidebar controls
+
+When [`integration/`](integration/README.md) is installed, the sidebar can:
+
+- switch transactionally between PS4 bridge and MR Star;
+- replace the PS4 management hotspot with normal Wi-Fi for the current session;
+- restore the hotspot without changing the selected project mode.
+
+The normal-Wi-Fi override is intentionally temporary. Rebooting, leaving PS4
+mode, or re-entering PS4 mode always restores the hotspot-first default.
+
 ## Services and mode control
 
-The normal persistent services are:
+For a standalone PS4-only installation, the normal persistent services are:
 
 ```text
 ps4-ffsds4-bridge.service
@@ -253,6 +291,25 @@ ps5-controller-tester.service
 nginx.service
 bluetooth.service
 ```
+
+For the combined MR Star/PS4 installation, individual project units remain
+disabled for direct boot. `pi-project-mode.service` is the sole boot owner and
+starts only the selected mode. Useful commands are:
+
+```sh
+pi-project-mode status
+sudo pi-project-mode ps4
+sudo pi-project-mode mr-star
+sudo pi-project-mode ps4-wifi      # temporary normal Wi-Fi in PS4 mode
+sudo pi-project-mode ps4-hotspot   # restore hotspot in the current session
+```
+
+PS4 mode defaults to the local-only `ShubhPi-PS4` hotspot at `10.0.0.1` with
+two DHCP leases. It deliberately offers no DNS, gateway, forwarding, or
+Internet access. MR Star uses the same address on USB ECM instead; the two
+interfaces never own it simultaneously. See the detailed
+[dual-project handoff and safety guide](integration/PI_PROJECTS_HANDOFF.md)
+before adding another mode or service.
 
 The source tree retains the original mode helper for an existing multi-mode
 deployment. It is not installed by the portable TUI because the legacy modes
@@ -277,6 +334,7 @@ journalctl -u ps4-ffsds4-bridge.service -f
 bluetoothctl devices Connected
 cat /sys/class/udc/*/state
 cat /run/ps4-bridge/input-enabled
+pi-project-mode status              # combined installation only
 ```
 
 ### Works initially, then freezes after about eight minutes
@@ -304,6 +362,21 @@ journalctl -u ps4-ffsds4-bridge.service --since "2 minutes ago"
 
 The runtime directory should be writable by the dashboard account's group.
 
+### Touchpad or vibration does not reach the PS4
+
+Confirm that both evdev nodes are present and that the bridge has `input` group
+access:
+
+```sh
+grep -A8 -B2 -E 'DualSense.*(Touchpad)?' /proc/bus/input/devices
+systemctl show ps4-ffsds4-bridge.service -p SupplementaryGroups
+journalctl -u ps4-ffsds4-bridge.service --since "2 minutes ago"
+```
+
+Touch input normally appears on a dedicated event node while buttons and axes
+use the main controller node. PS4 vibration requires the service to start the
+bridge with `--forward-rumble`.
+
 ## Tests
 
 The legacy protocol tests are dependency-free:
@@ -316,15 +389,23 @@ For the primary mode, also verify on real hardware:
 
 1. USB enumeration and PS-button login.
 2. Every mapped control and neutral state after Bluetooth disconnect.
-3. Input-gate Off/On behavior without USB re-enumeration.
-4. Continuous operation for more than ten minutes.
-5. Cold boot with the DualSense initially disconnected.
+3. One- and two-finger touch movement, release, and physical touchpad click.
+4. Light/heavy manual vibration and vibration generated by a PS4 game.
+5. Input-gate Off/On behavior without USB re-enumeration.
+6. Continuous operation for more than ten minutes.
+7. Cold boot with the DualSense initially disconnected.
+8. On a combined installation, both mode transitions, hotspot and temporary
+   Wi-Fi management, rollback, port 80, direct USB Ethernet, and one reboot in
+   each selected mode.
 
 ## Security
 
 - Authentication files stay root-owned and outside the repository.
 - The derived `ds4key.bin` is equally sensitive and must remain mode `0600`.
-- The web UI can only change the runtime input gate; it cannot read credentials.
+- The web UI cannot read credentials. Privileged integration actions are
+  restricted to four exact `pi-project-mode` commands through sudoers.
+- The hotspot template contains only a derived-PSK placeholder. Never commit
+  the plaintext passphrase or the installed `/etc/pi-project-hotspot` files.
 - Do not expose the dashboard directly to the public internet.
 - See [SECURITY.md](SECURITY.md) before publishing logs or filing an issue.
 
