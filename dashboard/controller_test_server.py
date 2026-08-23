@@ -21,19 +21,37 @@ PAGE = PAGE.replace(
     ".controller{display:flex;flex-direction:column}.triggers{order:-1}.trigger .axis-zero{display:none}.trigger .bar{left:0!important;background:#3b82f6}</style>",
 )
 PAGE = PAGE.replace(
+    "</style>",
+    """.touch-test{max-width:780px;margin:24px auto 0}.touch-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.touch-title{font-size:15px;font-weight:750}.touch-ready{padding:5px 10px;border-radius:99px;border:1px solid #3b4557;background:#171c27;color:#9ba8bd;font-size:12px;white-space:nowrap}.touch-ready.ok{background:#0d3a2a;border-color:#18553e;color:#6cf0a9}.touchpad-shell{position:relative;width:100%;aspect-ratio:16/9;max-height:300px;overflow:hidden;border:1px solid #3d475a;border-radius:26px;background:radial-gradient(circle at 50% 42%,#1b2230 0,#151a24 52%,#11151d 100%);box-shadow:inset 0 1px #ffffff0c,0 12px 34px #00000020}.touchpad-shell:before,.touchpad-shell:after{content:'';position:absolute;background:#7c8aa314}.touchpad-shell:before{width:1px;top:0;bottom:0;left:50%}.touchpad-shell:after{height:1px;left:0;right:0;top:50%}.touch-contact{display:none;position:absolute;z-index:1;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid #c5dcff;background:#3b82f6aa;color:white;align-items:center;justify-content:center;font:bold 12px ui-monospace,monospace;box-shadow:0 0 24px #3b82f6;pointer-events:none}.touch-contact.active{display:flex}.touch-contact.second{background:#b66dffaa;box-shadow:0 0 24px #b66dff}.touch-scale{display:flex;justify-content:space-between;margin-top:7px;color:#717d92;font:11px ui-monospace,monospace}.touch-note{margin-top:5px;color:#8e99ac;font-size:12px}@media(max-width:620px){.touch-top{align-items:flex-start;flex-direction:column}.touchpad-shell{border-radius:18px}}</style>""",
+)
+PAGE = PAGE.replace(
+    "</main><script>",
+    """</main><section class="touch-test"><div class="touch-top"><span class="touch-title">Touchpad surface</span><span id="touchStatus" class="touch-ready">Waiting for touchpad…</span></div><div id="touchpadSurface" class="touchpad-shell" aria-label="Live DualSense touchpad visualization"><i id="touchContact0" class="touch-contact">1</i><i id="touchContact1" class="touch-contact second">2</i></div><div class="touch-scale"><span>0, 0</span><span>1920 × 1080</span></div><div id="touchNote" class="touch-note">Touch the controller surface to test one or two contacts.</div></section><script>""",
+)
+PAGE = PAGE.replace(
     "async function update()",
     "function triggerAxis(n,v){return `<div class=\"axis\"><div class=\"label\"><span>${n}</span><span class=\"value\">${v}%</span></div><div class=\"track\"><b class=\"bar pos\" style=\"width:${v}%\"></b></div></div>`}async function update()",
 )
 PAGE = PAGE.replace("axis('L2 trigger',trigger(a[2]||0))", "triggerAxis('L2 trigger',trigger(a[2]||0))")
 PAGE = PAGE.replace("axis('R2 trigger',trigger(a[5]||0))", "triggerAxis('R2 trigger',trigger(a[5]||0))")
 PAGE = PAGE.replace("watch.forEach(c=>set(c,b[c]>0));", "watch.forEach(c=>set(c,b[c]>0));set(330,b[330]>0||b[272]>0);")
+PAGE = PAGE.replace(
+    "async function update()",
+    """function renderTouches(touches,touchPath){const badge=document.querySelector('#touchStatus'),note=document.querySelector('#touchNote');badge.textContent=touchPath?'● Reading '+touchPath:'Touchpad not found';badge.className='touch-ready '+(touchPath?'ok':'');for(let slot=0;slot<2;slot++){const el=document.querySelector('#touchContact'+slot),touch=touches.find(t=>t.slot===slot);el.classList.toggle('active',!!touch);if(touch){el.style.left=(touch.x/1919*100)+'%';el.style.top=(touch.y/1079*100)+'%';el.title='Contact '+(slot+1)+': '+touch.x+', '+touch.y}}note.textContent=touches.length?touches.map(t=>'Contact '+(t.slot+1)+': '+t.x+', '+t.y).join(' · '):'Touch the controller surface to test one or two contacts.'}async function update()""",
+)
+PAGE = PAGE.replace(
+    "watch.forEach(c=>set(c,b[c]>0));",
+    "renderTouches(s.touches||[],s.touch_path);watch.forEach(c=>set(c,b[c]>0));",
+)
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/state":
-            path, buttons, axes = READER.snapshot()
-            body = json.dumps({"path": path, "buttons": buttons, "axes": axes}).encode()
+            path, buttons, axes, touch_path, touches = READER.snapshot_with_touches()
+            body = json.dumps(
+                {"path": path, "buttons": buttons, "axes": axes, "touch_path": touch_path, "touches": touches}
+            ).encode()
             content_type = "application/json"
         else:
             body = PAGE.encode()

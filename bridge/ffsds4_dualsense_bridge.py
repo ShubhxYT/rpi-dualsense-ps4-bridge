@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import struct
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -21,6 +22,11 @@ from pathlib import Path
 import ffsds4lib
 from ffsds4lib import console, ds4
 from functionfs.gadget import ConfigFunctionFFSSubprocess, GadgetSubprocessManager
+
+from bluetooth_reconnect import ReconnectBackoff, reconnect_paired_dualsense
+from dualsense_rumble import PS4RumbleForwarder
+from dualsense_touch import TypeBTouchDecoder
+from ps4_feedback import parse_ds4_feedback
 
 
 LOG = logging.getLogger("ffsds4.dualsense")
@@ -30,6 +36,7 @@ EV_SYN = 0
 EV_KEY = 1
 EV_ABS = 3
 SYN_REPORT = 0
+BTN_LEFT = 272
 
 
 class HeadlessConsole:
@@ -45,20 +52,34 @@ class HeadlessConsole:
 console.Console = HeadlessConsole
 
 
-def controller_path() -> str | None:
+def controller_paths() -> tuple[str | None, str | None]:
     try:
         blocks = Path("/proc/bus/input/devices").read_text().split("\n\n")
     except OSError:
-        return None
+        return None, None
+    main_path: str | None = None
+    touch_path: str | None = None
     for block in blocks:
         if "DualSense Wireless Controller" not in block:
             continue
-        if "Motion Sensors" in block or "Touchpad" in block:
+        if "Motion Sensors" in block:
             continue
         match = re.search(r"Handlers=.*\b(event\d+)\b", block)
         if match:
-            return "/dev/input/" + match.group(1)
-    return None
+            path = "/dev/input/" + match.group(1)
+            if "Touchpad" in block:
+                touch_path = path
+            elif main_path is None:
+                main_path = path
+    return main_path, touch_path
+
+
+def controller_path() -> str | None:
+    return controller_paths()[0]
+
+
+def touchpad_path() -> str | None:
+    return controller_paths()[1]
 
 
 BUTTONS = {
@@ -98,15 +119,21 @@ class DualSenseReader:
         self.axes: dict[int, int] = {0: 128, 1: 128, 2: 0, 3: 128, 4: 128, 5: 0, 16: 0, 17: 0}
         self.buttons: dict[int, int] = {}
         self.input_enabled = True
+        self.touchpad_pressed = False
+        self.touch_decoder = TypeBTouchDecoder()
+        self.touch_lock = threading.Lock()
         # /run is recreated at boot, so every boot intentionally starts ON.
         INPUT_GATE.write_text("1\n")
         INPUT_GATE.chmod(0o660)
         self.thread = threading.Thread(target=self.run, name="DualSenseReader", daemon=True)
+        self.touch_thread = threading.Thread(target=self.run_touchpad, name="DualSenseTouchpad", daemon=True)
         self.gate_thread = threading.Thread(target=self.watch_input_gate, name="PS4InputGate", daemon=True)
+        self.reconnect = ReconnectBackoff()
 
     def start(self) -> None:
         self.gate_thread.start()
         self.thread.start()
+        self.touch_thread.start()
 
     def watch_input_gate(self) -> None:
         LOG.info("PS4 USB input gate enabled")
@@ -119,6 +146,10 @@ class DualSenseReader:
                 if enabled != self.input_enabled:
                     self.input_enabled = enabled
                     self.commit()
+                    if enabled:
+                        self.publish_touches()
+                    else:
+                        self.release_touches(reset=False)
                     LOG.info("PS4 USB inputs %s", "enabled" if enabled else "disabled")
             except (OSError, ValueError) as error:
                 LOG.warning("cannot read PS4 input gate: %s", error)
@@ -128,6 +159,32 @@ class DualSenseReader:
         self.axes.update({0: 128, 1: 128, 2: 0, 3: 128, 4: 128, 5: 0, 16: 0, 17: 0})
         self.buttons.clear()
         self.commit()
+
+    def publish_touches(self) -> None:
+        """Queue the latest two contacts in ffsds4's DS4 touch tracker."""
+        with self.touch_lock:
+            pos0, pos1 = self.touch_decoder.ds4_positions()
+        if not self.input_enabled:
+            pos0 = pos1 = None
+        self.queue_touches(pos0, pos1)
+
+    def queue_touches(self, pos0: tuple[int, int] | None, pos1: tuple[int, int] | None) -> None:
+        """Queue a frame, briefly retrying if all three DS4 frame slots are busy."""
+        for attempt in range(3):
+            try:
+                self.tracker.touch.queue_touchpad(pos0=pos0, pos1=pos1)
+                return
+            except RuntimeError as error:
+                if "queue full" not in str(error).lower() or attempt == 2:
+                    LOG.warning("dropping DS4 touch frame: %s", error)
+                    return
+                time.sleep(0.004)
+
+    def release_touches(self, *, reset: bool = True) -> None:
+        with self.touch_lock:
+            if reset:
+                self.touch_decoder.reset()
+        self.queue_touches(None, None)
 
     def commit(self) -> None:
         with self.tracker.start_modify_report() as report:
@@ -152,6 +209,8 @@ class DualSenseReader:
                     pressed = pressed or self.axes[2] > 0
                 elif button == ds4.ButtonType.r2:
                     pressed = pressed or self.axes[5] > 0
+                elif button == ds4.ButtonType.touchpad:
+                    pressed = pressed or self.touchpad_pressed
                 report.set_button(button, pressed)
 
     def consume(self, device: object) -> None:
@@ -167,13 +226,38 @@ class DualSenseReader:
             elif event_type == EV_SYN and code == SYN_REPORT:
                 self.commit()
 
+    def consume_touchpad(self, device: object) -> None:
+        while True:
+            raw = device.read(EVENT.size)
+            if len(raw) != EVENT.size:
+                raise OSError("short touchpad evdev read")
+            _seconds, _micros, event_type, code, value = EVENT.unpack(raw)
+            with self.touch_lock:
+                complete = self.touch_decoder.feed(event_type, code, value)
+                if event_type == EV_KEY and code == BTN_LEFT:
+                    self.touchpad_pressed = bool(value)
+            if complete:
+                self.publish_touches()
+                self.commit()
+
     def run(self) -> None:
         while True:
             path = controller_path()
             if path is None:
                 self.neutralize()
+                now = time.monotonic()
+                if self.reconnect.ready(now):
+                    try:
+                        outcomes = reconnect_paired_dualsense()
+                        for outcome in outcomes:
+                            LOG.info("Bluetooth reconnect: %s", outcome)
+                    except (OSError, subprocess.SubprocessError) as error:
+                        LOG.warning("Bluetooth reconnect unavailable: %s", error)
+                    finally:
+                        self.reconnect.attempted(now)
                 time.sleep(1)
                 continue
+            self.reconnect.reset()
             try:
                 LOG.info("DualSense input connected: %s", path)
                 with open(path, "rb", buffering=0) as device:
@@ -183,12 +267,102 @@ class DualSenseReader:
                 self.neutralize()
                 time.sleep(1)
 
+    def run_touchpad(self) -> None:
+        was_connected = False
+        while True:
+            path = touchpad_path()
+            if path is None:
+                if was_connected:
+                    self.touchpad_pressed = False
+                    self.commit()
+                    self.release_touches()
+                    LOG.info("DualSense touchpad disconnected")
+                    was_connected = False
+                time.sleep(1)
+                continue
+            try:
+                if not was_connected:
+                    LOG.info("DualSense touchpad connected: %s", path)
+                    was_connected = True
+                with open(path, "rb", buffering=0) as device:
+                    self.consume_touchpad(device)
+            except OSError as error:
+                LOG.warning("DualSense touchpad unavailable: %s", error)
+                self.touchpad_pressed = False
+                self.commit()
+                self.release_touches()
+                was_connected = False
+                time.sleep(1)
+
+
+class LoggingHIDOUTEndpoint(ffsds4lib.HIDOUTEndpoint):
+    """Handle PS4 output reports before ffsds4 processes them normally."""
+
+    def onComplete(self, data: memoryview | None, status: int) -> bool:
+        if data is not None:
+            # Logging must never be allowed to disrupt the FunctionFS endpoint.
+            try:
+                self._controller_instance.handle_ps4_feedback(data)
+            except Exception:
+                LOG.exception("failed to log PS4 output report")
+        return super().onComplete(data, status)
+
 
 class DualSenseDS4Function(ffsds4lib.DS4Function):
-    def __init__(self, *args: object, **kwargs: object) -> None:
+    def __init__(
+        self,
+        *args: object,
+        log_feedback: bool = False,
+        forward_rumble: bool = False,
+        **kwargs: object,
+    ) -> None:
+        self.log_feedback = log_feedback
+        self.forward_rumble = forward_rumble
+        self.feedback_sequence = 0
+        self.last_feedback_raw: bytes | None = None
+        self.rumble_forwarder = PS4RumbleForwarder(controller_path)
+        if self.forward_rumble:
+            self.rumble_forwarder.start()
         super().__init__(*args, **kwargs)
         self.dualsense_reader = DualSenseReader(self.tracker)
         self.dualsense_reader.start()
+
+    def getEndpointClass(self, is_in: bool, descriptor: object) -> object:
+        if is_in:
+            return super().getEndpointClass(is_in, descriptor)
+        return functools.partial(LoggingHIDOUTEndpoint, self)
+
+    def handle_ps4_feedback(self, data: bytes | bytearray | memoryview) -> None:
+        report = parse_ds4_feedback(data)
+        if report is None:
+            return
+        self.feedback_sequence += 1
+        if self.forward_rumble and report.motor_valid:
+            self.rumble_forwarder.submit(
+                strong=report.strong_motor,
+                weak=report.weak_motor,
+            )
+        if not self.log_feedback:
+            return
+        if report.raw == self.last_feedback_raw:
+            return
+        self.last_feedback_raw = report.raw
+        LOG.info(
+            "PS4 OUT 0x05 seq=%d len=%d flags=0x%02x motor_valid=%s "
+            "weak=%d strong=%d led=%02x%02x%02x flash=%d/%d raw=%s",
+            self.feedback_sequence,
+            len(report.raw),
+            report.flags,
+            "yes" if report.motor_valid else "no",
+            report.weak_motor,
+            report.strong_motor,
+            report.led_red,
+            report.led_green,
+            report.led_blue,
+            report.flash_on,
+            report.flash_off,
+            report.raw.hex(),
+        )
 
 
 def create_gadget(args: argparse.Namespace) -> GadgetSubprocessManager:
@@ -201,6 +375,8 @@ def create_gadget(args: argparse.Namespace) -> GadgetSubprocessManager:
                     DualSenseDS4Function,
                     os.path.abspath(args.ds4key),
                     aligned=args.aligned,
+                    log_feedback=args.log_feedback,
+                    forward_rumble=args.forward_rumble,
                 ),
             )],
             "MaxPower": 500,
@@ -222,6 +398,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("-k", "--ds4key", required=True)
     parser.add_argument("-a", "--aligned", action="store_true")
+    parser.add_argument(
+        "--log-feedback",
+        action="store_true",
+        help="log PS4 DS4 output report 0x05 packets without forwarding rumble",
+    )
+    parser.add_argument(
+        "--forward-rumble",
+        action="store_true",
+        help="forward valid PS4 report 0x05 motor values to the Bluetooth DualSense",
+    )
     parser.add_argument("-l", "--log-level", default="INFO")
     return parser.parse_args()
 

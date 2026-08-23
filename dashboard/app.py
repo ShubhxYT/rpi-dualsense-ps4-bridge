@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from html import escape
 import json
 from pathlib import Path
+import select
 import time
 from typing import Iterable
 
@@ -15,6 +16,8 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from controller_input import ControllerReader
+from controller_vibration import ControllerVibration, VibrationError
+from mode_switch import ps4_network_state, request_mode, request_ps4_network
 
 SCAN_SECONDS = 8
 MAC_PATTERN = re.compile(r"^(?:Device\s+)?(?P<mac>(?:[0-9A-F]{2}:){5}[0-9A-F]{2})\s*(?P<name>.*)$", re.I)
@@ -43,6 +46,8 @@ def parse_devices(lines: Iterable[str]) -> list[tuple[str, str]]:
 
 
 def scan_devices() -> list[tuple[str, str]]:
+    bluetoothctl("power", "on")
+    bluetoothctl("pairable", "on")
     # `--timeout` guarantees that scanning stops even if the browser is closed.
     bluetoothctl("--timeout", str(SCAN_SECONDS), "scan", "on", timeout=SCAN_SECONDS + 5)
     _, output = bluetoothctl("devices")
@@ -116,6 +121,11 @@ def input_reader() -> ControllerReader:
     return ControllerReader()
 
 
+@st.cache_resource
+def vibration_output() -> ControllerVibration:
+    return ControllerVibration()
+
+
 def stick_value(raw: int, inverted: bool = False) -> int:
     """Normalise either the usual signed or 0–255 joystick range to -100…100."""
     value = raw / 32767 if abs(raw) > 255 else (raw - 128) / 127
@@ -171,40 +181,120 @@ def controller_tester() -> None:
     st.markdown(f'<div class="input-grid">{tiles}</div><div class="axis-grid">{bars}</div>', unsafe_allow_html=True)
 
 
+@st.fragment(run_every=4)
+def controller_vibration_test() -> None:
+    """Render manual rumble controls; this does not consume PS4 output."""
+    st.subheader("Controller vibration test")
+    st.caption("Send a short classic-rumble test directly to the connected DualSense. PS4 vibration forwarding is not enabled yet.")
+    if not controller_state().connected:
+        st.warning("Connect the DualSense before running a vibration test.")
+        return
+
+    settings, duration = st.columns(2)
+    with settings:
+        intensity = st.slider("Intensity", 10, 100, 60, 5, key="vibration_intensity")
+    with duration:
+        duration_ms = st.select_slider(
+            "Duration",
+            options=[250, 500, 750, 1000, 1500],
+            value=500,
+            format_func=lambda value: f"{value / 1000:g} s",
+            key="vibration_duration",
+        )
+
+    light, heavy, both, stop = st.columns(4)
+    requested: tuple[int, int, str] | None = None
+    if light.button("Light motor", use_container_width=True):
+        requested = (0, intensity, "Light-motor")
+    if heavy.button("Heavy motor", use_container_width=True):
+        requested = (intensity, 0, "Heavy-motor")
+    if both.button("Both motors", type="primary", use_container_width=True):
+        requested = (intensity, intensity, "Dual-motor")
+
+    output = vibration_output()
+    if stop.button("Stop", use_container_width=True):
+        try:
+            was_active = output.stop()
+            st.session_state.vibration_result = (
+                "success", "Vibration stopped." if was_active else "No vibration test is active."
+            )
+        except VibrationError as error:
+            st.session_state.vibration_result = ("error", str(error))
+    elif requested is not None:
+        strong, weak, label = requested
+        try:
+            path = output.play(
+                strong_percent=strong,
+                weak_percent=weak,
+                duration_ms=duration_ms,
+            )
+            st.session_state.vibration_result = (
+                "success", f"{label} test sent at {intensity}% for {duration_ms} ms through {path}."
+            )
+        except (VibrationError, ValueError) as error:
+            st.session_state.vibration_result = ("error", str(error))
+
+    if result := st.session_state.get("vibration_result"):
+        level, message = result
+        (st.success if level == "success" else st.error)(message)
+
+
 def pair_and_connect(mac: str, name: str) -> tuple[bool, str]:
     """Bond a controller with one long-lived pairing agent, then remember it."""
     messages: list[str] = []
     _, existing = bluetoothctl("info", mac)
-    # A temporary pairing cannot create an input device or reconnect later. Remove
-    # only that incomplete record before doing a proper bonded pairing.
-    if "Paired: yes" in existing and "Bonded: yes" not in existing:
+    bluetoothctl("power", "on")
+    bluetoothctl("pairable", "on")
+    # Clicking Pair after a fresh scan is an explicit request for a new bond.
+    # Remove an old record first so a controller paired on another SD card does
+    # not connect briefly with a mismatched link key and then drop its HID link.
+    if "Paired: yes" in existing:
+        bluetoothctl("disconnect", mac)
         _, output = bluetoothctl("remove", mac)
         messages.append(f"$ bluetoothctl remove {mac}\n{output}")
+        time.sleep(1)
 
     process = subprocess.Popen(
-        ["bluetoothctl"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ["bluetoothctl", "--agent", "NoInputNoOutput", "--timeout", "55"],
+        text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, bufsize=1,
     )
     assert process.stdin is not None
-    for command in ("agent NoInputNoOutput", "default-agent", f"pair {mac}"):
+    for command in ("power on", "pairable on", "agent NoInputNoOutput", "default-agent", f"pair {mac}"):
         process.stdin.write(command + "\n")
         process.stdin.flush()
-        time.sleep(0.4)
-    # Keep the agent registered while BlueZ exchanges the controller's pairing keys.
-    time.sleep(12)
-    for command in (f"trust {mac}", f"connect {mac}", "quit"):
-        process.stdin.write(command + "\n")
+    output_lines: list[str] = []
+    deadline = time.monotonic() + 45
+    while process.poll() is None and time.monotonic() < deadline:
+        assert process.stdout is not None
+        ready, _, _ = select.select([process.stdout], [], [], 0.25)
+        if not ready:
+            continue
+        line = process.stdout.readline()
+        if not line:
+            continue
+        output_lines.append(line)
+        normalized = line.lower()
+        if "pairing successful" in normalized or "failed to pair" in normalized:
+            break
+    if process.poll() is None:
+        process.stdin.write("quit\n")
         process.stdin.flush()
-        time.sleep(0.8)
     try:
-        output, _ = process.communicate(timeout=12)
+        trailing, _ = process.communicate(timeout=5)
+        output = "".join(output_lines) + trailing
     except subprocess.TimeoutExpired:
         process.kill()
         output, _ = process.communicate()
     messages.append("$ bluetoothctl (pairing agent session)\n" + output.strip())
+    bluetoothctl("trust", mac)
+    _, connect_output = bluetoothctl("connect", mac, timeout=30)
+    messages.append(f"$ bluetoothctl connect {mac}\n{connect_output}")
     _, details = bluetoothctl("info", mac)
     messages.append(f"$ bluetoothctl info {mac}\n{details}")
-    if "Paired: yes" not in details or "Bonded: yes" not in details or "Trusted: yes" not in details:
+    if any(value not in details for value in (
+        "Paired: yes", "Bonded: yes", "Trusted: yes", "Connected: yes",
+    )):
         return False, "\n\n".join(messages)
     remember_controller(mac, name)
     return True, "\n\n".join(messages)
@@ -268,8 +358,71 @@ def ps4_input_control() -> None:
     st.sidebar.caption("Defaults to enabled after every Pi reboot.")
 
 
+def set_ps4_session_network() -> None:
+    target = "wifi" if st.session_state.ps4_session_wifi else "hotspot"
+    ok, detail = request_ps4_network(target)
+    if ok:
+        st.session_state.ps4_network_message = detail
+        st.session_state.pop("ps4_network_error", None)
+    else:
+        st.session_state.ps4_session_wifi = not st.session_state.ps4_session_wifi
+        st.session_state.ps4_network_error = detail or "unknown error"
+
+
+def ps4_network_control() -> None:
+    current = ps4_network_state()
+    observed = st.session_state.get("ps4_network_observed")
+    if "ps4_session_wifi" not in st.session_state or (
+        current in ("wifi", "hotspot") and observed != current
+    ):
+        st.session_state.ps4_session_wifi = current == "wifi"
+    st.session_state.ps4_network_observed = current
+    st.sidebar.divider()
+    st.sidebar.subheader("PS4 management network")
+    st.sidebar.toggle(
+        "Use normal Wi-Fi for this session",
+        key="ps4_session_wifi",
+        on_change=set_ps4_session_network,
+        help=(
+            "On disables ShubhPi-PS4 and manually joins the previously active "
+            "Wi-Fi profile. This never changes the PS4 bridge or controller."
+        ),
+    )
+    if error := st.session_state.get("ps4_network_error"):
+        st.sidebar.error(f"Could not change networking: {error}")
+    elif current == "wifi":
+        st.sidebar.success("Normal Wi-Fi active (temporary)")
+        st.sidebar.caption(
+            "The hotspot returns automatically after reboot or after leaving "
+            "and re-entering PS4 mode."
+        )
+    elif current == "hotspot":
+        st.sidebar.success("Hotspot active: ShubhPi-PS4")
+        st.sidebar.caption("Switching this on will disconnect the hotspot client.")
+    else:
+        st.sidebar.warning("Management network is changing…")
+
+
+def project_mode_control() -> None:
+    st.sidebar.divider()
+    st.sidebar.subheader("Project mode")
+    st.sidebar.caption("Current mode: PS4 bridge")
+    if st.sidebar.button("Switch to MR Star", type="primary", use_container_width=True):
+        ok, detail = request_mode("mr-star")
+        if ok:
+            st.sidebar.success("Switching to MR Star…")
+            st.sidebar.info(
+                "The hotspot will disappear. Reconnect through normal Wi-Fi, "
+                "or use USB Ethernet at http://10.0.0.1/."
+            )
+        else:
+            st.sidebar.error(f"Could not switch modes: {detail or 'unknown error'}")
+
+
 live_connection_status()
 ps4_input_control()
+ps4_network_control()
+project_mode_control()
 state = controller_state()
 st.title("PS5 Controller")
 if state.connected:
@@ -328,7 +481,9 @@ else:
     # keeping a network-specific address here when the SD card is moved.
     request_host = st.context.headers.get("host", "localhost:8501")
     tester_host = request_host.rsplit(":", 1)[0]
-    components.iframe(f"http://{tester_host}:8505", height=580, scrolling=False)
+    components.iframe(f"http://{tester_host}:8505", height=960, scrolling=False)
+
+controller_vibration_test()
 
 with st.expander("Current Bluetooth controller"):
     st.code(info or "No Bluetooth controller found.", language="text")
