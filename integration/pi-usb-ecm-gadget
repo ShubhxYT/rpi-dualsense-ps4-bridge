@@ -1,0 +1,49 @@
+#!/bin/bash
+# Persistent USB Ethernet (ECM) gadget with clean stop support.
+set -euo pipefail
+
+gadget=/sys/kernel/config/usb_gadget/g1
+
+cleanup() {
+  ip link set usb0 down 2>/dev/null || true
+  [ -e "$gadget/UDC" ] && printf '' > "$gadget/UDC" || true
+  rm -f "$gadget/configs/c.1/ecm.usb0"
+  rmdir "$gadget/functions/ecm.usb0" 2>/dev/null || true
+  rmdir "$gadget/configs/c.1/strings/0x409" 2>/dev/null || true
+  rmdir "$gadget/configs/c.1" 2>/dev/null || true
+  rmdir "$gadget/strings/0x409" 2>/dev/null || true
+  rmdir "$gadget" 2>/dev/null || true
+}
+
+if [ "${1:-start}" = stop ]; then
+  cleanup
+  exit 0
+fi
+
+modprobe libcomposite
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+udc=$(find /sys/class/udc -mindepth 1 -maxdepth 1 -printf '%f\n' | head -n 1)
+if [ -z "$udc" ]; then
+  echo "No USB device controller found" >&2
+  exit 1
+fi
+
+[ ! -d "$gadget" ] || cleanup
+mkdir -p "$gadget/strings/0x409"
+mkdir -p "$gadget/configs/c.1/strings/0x409"
+mkdir -p "$gadget/functions/ecm.usb0"
+printf '0x1d6b' > "$gadget/idVendor"
+printf '0x0104' > "$gadget/idProduct"
+printf '0x0200' > "$gadget/bcdUSB"
+printf '0x0100' > "$gadget/bcdDevice"
+printf 'fedcba9876543210' > "$gadget/strings/0x409/serialnumber"
+printf 'Raspberry Pi' > "$gadget/strings/0x409/manufacturer"
+printf 'Pi Zero USB Ethernet' > "$gadget/strings/0x409/product"
+printf 'USB Ethernet (ECM)' > "$gadget/configs/c.1/strings/0x409/configuration"
+printf '250' > "$gadget/configs/c.1/MaxPower"
+printf '02:00:00:00:00:01' > "$gadget/functions/ecm.usb0/dev_addr"
+printf '02:00:00:00:00:02' > "$gadget/functions/ecm.usb0/host_addr"
+ln -s "$gadget/functions/ecm.usb0" "$gadget/configs/c.1/ecm.usb0"
+printf '%s' "$udc" > "$gadget/UDC"
+ip link set usb0 up
+ip addr replace 10.0.0.1/24 dev usb0

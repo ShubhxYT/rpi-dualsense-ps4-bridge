@@ -57,9 +57,15 @@ class ServiceRenderingTests(unittest.TestCase):
         dashboard = installer.dashboard_unit(config)
         self.assertIn("Group=ps4bridge", bridge)
         self.assertIn("raspberry-pi-usb-ecm-gadget.service", bridge)
+        self.assertIn("usb-gadget.service", bridge)
         self.assertIn("/opt/dualsense-ps4-bridge", bridge)
+        self.assertIn("--log-feedback", bridge)
+        self.assertIn("--forward-rumble", bridge)
+        self.assertIn("SupplementaryGroups=input", bridge)
         self.assertIn("User=alice", dashboard)
         self.assertIn("Environment=HOME=/home/alice", dashboard)
+        self.assertIn("SupplementaryGroups=ps4bridge input", dashboard)
+        self.assertNotIn("network-online.target", dashboard)
         self.assertNotIn("User=pi", dashboard)
         self.assertNotIn("/home/pi", bridge + dashboard)
 
@@ -78,6 +84,35 @@ class RunnerTests(unittest.TestCase):
         commands = [call.args[0] for call in runner.run.call_args_list]
         self.assertIn(["systemctl", "enable", "ps4-ffsds4-bridge.service"], commands)
         self.assertNotIn(["systemctl", "enable", "--now", "ps4-ffsds4-bridge.service"], commands)
+
+    def test_deferred_activation_leaves_ps4_units_disabled(self):
+        runner = mock.Mock()
+        installer.defer_services(runner, True)
+        commands = [call.args[0] for call in runner.run.call_args_list]
+        self.assertIn([
+            "systemctl", "disable", "--now", "ps4-ffsds4-bridge.service",
+            "ps5-controller-dashboard.service", "ps5-controller-tester.service",
+        ], commands)
+        self.assertNotIn(["systemctl", "disable", "--now", "usb-gadget.service"], commands)
+
+    def test_python_install_bootstraps_a_real_setuptools(self):
+        runner = mock.Mock()
+        installer.install_python(runner, True)
+        commands = [call.args[0] for call in runner.run.call_args_list]
+        self.assertIn([
+            "/opt/dualsense-ps4-bridge/.venv/bin/pip", "install", "--upgrade",
+            f"setuptools=={installer.SETUPTOOLS_VERSION}", "wheel",
+        ], commands)
+        self.assertIn([
+            "/opt/dualsense-ps4-bridge/.venv/bin/pip", "install", "--upgrade",
+            "functionfs==0.9.2", "sty==1.0.6", "streamlit>=1.48,<2",
+        ], commands)
+
+    def test_dashboard_installs_native_evdev_binding(self):
+        runner = mock.Mock()
+        installer.install_dependencies(runner, True)
+        commands = [call.args[0] for call in runner.run.call_args_list]
+        self.assertTrue(any("python3-evdev" in command for command in commands))
 
 
 if __name__ == "__main__":

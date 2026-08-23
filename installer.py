@@ -28,6 +28,7 @@ from typing import Iterable, Sequence
 PROJECT = "dualsense-ps4-bridge"
 VERSION = "1.0.0"
 FFSDS4_REVISION = "0827203660f59dfa80e36f9accf4aef0ea90a05e"
+SETUPTOOLS_VERSION = "75.8.2"
 SOURCE_ROOT = Path(__file__).resolve().parent
 INSTALL_ROOT = Path("/opt/dualsense-ps4-bridge")
 FFSDS4_ROOT = Path("/opt/ffsds4")
@@ -147,6 +148,7 @@ class InstallerConfig:
     install_dashboard: bool = True
     configure_boot: bool = True
     skip_platform_check: bool = False
+    defer_activation: bool = False
 
     @property
     def target_home(self) -> Path:
@@ -420,16 +422,17 @@ def bridge_unit() -> str:
 Description=Authenticated PS4 controller bridge based on ffsds4
 After=local-fs.target bluetooth.target sys-kernel-config.mount
 Wants=bluetooth.target
-Conflicts=ps4-full-bridge.service ps4-controller-gadget.service ps4-controller-bridge.service raspberry-pi-usb-ecm-gadget.service
+Conflicts=ps4-full-bridge.service ps4-controller-gadget.service ps4-controller-bridge.service raspberry-pi-usb-ecm-gadget.service usb-gadget.service
 
 [Service]
 Type=simple
 Group=ps4bridge
+SupplementaryGroups=input
 RuntimeDirectory=ps4-bridge
 RuntimeDirectoryMode=0770
 Environment=PYTHONPATH={FFSDS4_ROOT}
 Environment=PS4_INPUT_GATE=/run/ps4-bridge/input-enabled
-ExecStart={INSTALL_ROOT}/.venv/bin/python {INSTALL_ROOT}/bridge/ffsds4_dualsense_bridge.py --aligned --ds4key {AUTH_ROOT}/ds4key.bin
+ExecStart={INSTALL_ROOT}/.venv/bin/python {INSTALL_ROOT}/bridge/ffsds4_dualsense_bridge.py --aligned --log-feedback --forward-rumble --ds4key {AUTH_ROOT}/ds4key.bin
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGINT
@@ -443,13 +446,12 @@ WantedBy=multi-user.target
 def dashboard_unit(config: InstallerConfig) -> str:
     return f"""[Unit]
 Description=PS5 controller Bluetooth dashboard
-After=network-online.target bluetooth.service ps4-ffsds4-bridge.service
-Wants=network-online.target
+After=bluetooth.service ps4-ffsds4-bridge.service
 
 [Service]
 Type=simple
 User={config.target_user}
-SupplementaryGroups=ps4bridge
+SupplementaryGroups=ps4bridge input
 Environment=HOME={config.target_home}
 WorkingDirectory={INSTALL_ROOT}/dashboard
 ExecStart={INSTALL_ROOT}/.venv/bin/python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true
@@ -464,8 +466,7 @@ WantedBy=multi-user.target
 def tester_unit(config: InstallerConfig) -> str:
     return f"""[Unit]
 Description=PS5 controller live input tester
-After=network-online.target bluetooth.service
-Wants=network-online.target
+After=bluetooth.service
 
 [Service]
 Type=simple
@@ -515,7 +516,7 @@ esac
 def install_dependencies(runner: Runner, dashboard: bool) -> None:
     packages = [
         "bluez", "git", "openssl", "python3-venv",
-        "python3-pycryptodome", "libaio1t64", "libaio-dev", "python3-yappi",
+        "python3-pycryptodome", "python3-evdev", "libaio1t64", "libaio-dev", "python3-yappi",
     ]
     if dashboard:
         packages.append("nginx")
@@ -554,6 +555,13 @@ def install_ffsds4(runner: Runner) -> None:
 def install_python(runner: Runner, dashboard: bool) -> None:
     venv = INSTALL_ROOT / ".venv"
     runner.run(["python3", "-m", "venv", "--system-site-packages", str(venv)])
+    # Debian 13 exposes setuptools as an incomplete namespace package through
+    # system-site-packages. Install a real Python 3.13-compatible backend before
+    # asking the setup.py-based functionfs 0.9.2 release for metadata.
+    runner.run([
+        str(venv / "bin" / "pip"), "install", "--upgrade",
+        f"setuptools=={SETUPTOOLS_VERSION}", "wheel",
+    ])
     packages = ["functionfs==0.9.2", "sty==1.0.6"]
     if dashboard:
         packages.append("streamlit>=1.48,<2")
@@ -605,6 +613,7 @@ def enable_services(runner: Runner, dashboard: bool, *, start_bridge: bool) -> N
     for conflicting in (
         "ps4-full-bridge.service", "ps4-controller-gadget.service",
         "ps4-controller-bridge.service", "raspberry-pi-usb-ecm-gadget.service",
+        "usb-gadget.service",
     ):
         runner.run(["systemctl", "disable", "--now", conflicting], check=False)
     runner.run(["systemctl", "enable", "--now", "bluetooth.service"])
@@ -616,6 +625,15 @@ def enable_services(runner: Runner, dashboard: bool, *, start_bridge: bool) -> N
         runner.run(["systemctl", "enable", "ps4-ffsds4-bridge.service"])
     if dashboard:
         runner.run(["systemctl", "enable", "--now", "ps5-controller-dashboard.service", "ps5-controller-tester.service", "nginx.service"])
+
+
+def defer_services(runner: Runner, dashboard: bool) -> None:
+    """Leave installed units dormant for an external mode manager."""
+    units = ["ps4-ffsds4-bridge.service"]
+    if dashboard:
+        units.extend(("ps5-controller-dashboard.service", "ps5-controller-tester.service"))
+    runner.run(["systemctl", "disable", "--now", *units], check=False)
+    runner.run(["systemctl", "enable", "--now", "bluetooth.service"])
 
 
 def perform_install(config: InstallerConfig, runner: Runner) -> None:
@@ -665,7 +683,11 @@ def perform_install(config: InstallerConfig, runner: Runner) -> None:
         CONSOLE.info("Dashboard installation skipped")
 
     CONSOLE.step(10, total, "Enable services and verify startup")
-    enable_services(runner, config.install_dashboard, start_bridge=not reboot_required)
+    if config.defer_activation:
+        defer_services(runner, config.install_dashboard)
+        CONSOLE.info("PS4 services installed but left dormant for a mode manager")
+    else:
+        enable_services(runner, config.install_dashboard, start_bridge=not reboot_required)
 
     print()
     if runner.dry_run:
@@ -773,6 +795,7 @@ def collect_config(args: argparse.Namespace, interactive: bool) -> InstallerConf
         install_dashboard=dashboard,
         configure_boot=configure_boot,
         skip_platform_check=args.skip_platform_check,
+        defer_activation=args.defer_activation,
     )
 
 
@@ -833,6 +856,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-dashboard", action="store_true", help="Do not install Streamlit, the live tester, or nginx")
     parser.add_argument("--no-boot-config", action="store_true", help="Do not edit Raspberry Pi boot configuration")
     parser.add_argument("--skip-platform-check", action="store_true", help="Allow unsupported hardware after manual USB gadget verification")
+    parser.add_argument("--defer-activation", action="store_true", help="Install units without enabling or starting them; intended for an external mode manager")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
     return parser.parse_args(argv)
 

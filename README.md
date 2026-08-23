@@ -78,6 +78,11 @@ sudo ./install.sh repair --yes --target-user pi \
 sudo ./install.sh uninstall --yes
 ```
 
+For a Pi that also runs MR Star with USB Ethernet, see
+[`integration/README.md`](integration/README.md). That setup installs both
+projects independently and uses `pi-project-mode` for guarded, boot-persistent
+USB and service switching.
+
 The installer stores replaced files under
 `/var/backups/dualsense-ps4-bridge/<timestamp>/`. It never reboots
 automatically and uninstall deliberately preserves `/etc/ps4-controller-auth`,
@@ -107,13 +112,13 @@ answer authentication requests.
 
 ```text
 .
-├── bridge/       # Primary ffsds4 adapter, credential converter, systemd unit
-├── dashboard/    # Bluetooth UI, live tester, nginx and systemd units
-├── legacy/       # Earlier experimental full-DS4 implementation and tests
-├── tests/        # Installer validation and rendering tests
+├── bridge/       # Primary ffsds4 adapter and credential converter
+├── dashboard/    # Bluetooth UI, live tester, and nginx configuration
+├── examples/     # Reference deployment files for manual installations
+├── legacy/       # Retained experimental bridge and recovery tools
+├── tests/        # Installer and legacy protocol tests
 ├── install.sh    # Runnable sudo-aware launcher
 ├── installer.py  # Dependency-free interactive TUI and automation CLI
-├── ps4-mode      # Runtime/boot mode switcher
 ├── LICENSE
 └── THIRD_PARTY_NOTICES.md
 ```
@@ -191,10 +196,9 @@ python3 -m venv --system-site-packages ~/.venvs/ffsds4
 ```
 
 The interactive installer renders portable units under
-`/etc/systemd/system`. The checked-in unit in
-[`bridge/ps4-ffsds4-bridge.service`](bridge/ps4-ffsds4-bridge.service) is a
-generic reference example; use the installer to render the correct account and
-paths for a deployment.
+`/etc/systemd/system`. Generic manual-deployment examples are kept under
+[`examples/systemd/`](examples/systemd/); use the installer to render the
+correct account and paths for a deployment.
 
 ## Dashboard
 
@@ -208,8 +212,8 @@ python3 -m venv ~/.venvs/ps5-controller-ui
 The installer selects the dashboard account, installs application files under
 `/opt/dualsense-ps4-bridge`, and grants only the required `ps4bridge` and
 Linux `input` group access. The checked-in dashboard service files use a
-generic `pi` account and are reference examples; the installer renders them
-for the selected account.
+generic `pi` account and live under `examples/systemd/`; the installer renders
+production units for the selected account.
 
 With nginx configured from
 [`dashboard/nginx-ps5-controller-dashboard.conf`](dashboard/nginx-ps5-controller-dashboard.conf),
@@ -255,10 +259,10 @@ deployment. It is not installed by the portable TUI because the legacy modes
 have different dependencies and are not part of the clean-image path:
 
 ```sh
-sudo ps4-mode ffsds4  # primary authenticated mode; persists after reboot
-sudo ps4-mode full    # earlier experimental FunctionFS implementation
-sudo ps4-mode basic   # original laptop-tested kernel HID bridge
-sudo ps4-mode status
+sudo legacy/ps4-mode ffsds4  # primary authenticated mode; persists after reboot
+sudo legacy/ps4-mode full    # earlier experimental FunctionFS implementation
+sudo legacy/ps4-mode basic   # original laptop-tested kernel HID bridge
+sudo legacy/ps4-mode status
 ```
 
 Only one USB gadget mode should be active at a time.
@@ -306,7 +310,6 @@ The legacy protocol tests are dependency-free:
 
 ```sh
 python3 -m unittest discover -s tests -v
-python3 -m unittest legacy/test_ps4_full_bridge.py
 ```
 
 For the primary mode, also verify on real hardware:

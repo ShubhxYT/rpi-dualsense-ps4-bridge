@@ -1,0 +1,14 @@
+[Unit]
+Description=Pi USB Ethernet ECM gadget
+After=sys-kernel-config.mount
+Conflicts=ps4-ffsds4-bridge.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pi-usb-ecm-gadget
+ExecStop=/usr/local/sbin/pi-usb-ecm-gadget stop
+RemainAfterExit=yes
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

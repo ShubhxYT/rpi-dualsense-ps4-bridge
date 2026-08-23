@@ -1,0 +1,13 @@
+[Unit]
+Description=Select MR Star or authenticated PS4 runtime mode
+After=local-fs.target sys-kernel-config.mount bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pi-project-mode apply
+RemainAfterExit=yes
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target
