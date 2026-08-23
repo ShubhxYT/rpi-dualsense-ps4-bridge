@@ -29,9 +29,6 @@ neutral controller state until Bluetooth input becomes available.
   interrupting authentication.
 - Persistent systemd startup; the input gate defaults to **enabled** on every
   boot.
-- Optional transactional MR Star/PS4 integration with USB ownership guards,
-  rollback, a local-only PS4 hotspot, temporary normal-Wi-Fi override, shared
-  port-80 routing, and a mode-aware e-ink display.
 - The earlier experimental bridge modes remain in the repository for recovery
   and comparison; the installer deploys only the validated authenticated mode.
 
@@ -87,11 +84,6 @@ sudo ./install.sh repair --yes --target-user pi \
 sudo ./install.sh uninstall --yes
 ```
 
-For a Pi that also runs MR Star with USB Ethernet, see
-[`integration/README.md`](integration/README.md). That setup installs both
-projects independently and uses `pi-project-mode` for guarded, boot-persistent
-USB and service switching.
-
 The installer stores replaced files under
 `/var/backups/dualsense-ps4-bridge/<timestamp>/`. It never reboots
 automatically and uninstall deliberately preserves `/etc/ps4-controller-auth`,
@@ -115,15 +107,12 @@ flowchart LR
     FB --> DS
     UI["Streamlit dashboard"] --> GATE["Runtime input gate"]
     UI --> TEST["Live input + vibration tests"]
-    UI --> MODE["Fixed mode/network commands"]
     GATE --> AD
 ```
 
 Switching the runtime gate off immediately sends a neutral report, including
 released touch contacts, while the USB device stays connected and continues to
-answer authentication requests. Dashboard mode/network controls are present
-only when the optional dual-project integration is installed; they invoke a
-small fixed sudo command allowlist and cannot execute arbitrary commands.
+answer authentication requests.
 
 ## Repository layout
 
@@ -132,9 +121,8 @@ small fixed sudo command allowlist and cannot execute arbitrary commands.
 ├── bridge/       # Primary ffsds4 adapter and credential converter
 ├── dashboard/    # Bluetooth UI, live tester, and nginx configuration
 ├── examples/     # Reference deployment files for manual installations
-├── integration/  # MR Star/PS4 mode manager, hotspot, USB ECM, and handoff guide
 ├── legacy/       # Retained experimental bridge and recovery tools
-├── tests/        # Installer and legacy protocol tests
+├── tests/        # Installer, bridge, feedback, touch, and protocol tests
 ├── install.sh    # Runnable sudo-aware launcher
 ├── installer.py  # Dependency-free interactive TUI and automation CLI
 ├── LICENSE
@@ -269,20 +257,9 @@ The sidebar toggle writes a runtime-only state to:
 The toggle does not unbind the USB gadget, stop authentication, or power off
 Bluetooth.
 
-### Dual-project sidebar controls
+## Services and control
 
-When [`integration/`](integration/README.md) is installed, the sidebar can:
-
-- switch transactionally between PS4 bridge and MR Star;
-- replace the PS4 management hotspot with normal Wi-Fi for the current session;
-- restore the hotspot without changing the selected project mode.
-
-The normal-Wi-Fi override is intentionally temporary. Rebooting, leaving PS4
-mode, or re-entering PS4 mode always restores the hotspot-first default.
-
-## Services and mode control
-
-For a standalone PS4-only installation, the normal persistent services are:
+The normal persistent services are:
 
 ```text
 ps4-ffsds4-bridge.service
@@ -291,25 +268,6 @@ ps5-controller-tester.service
 nginx.service
 bluetooth.service
 ```
-
-For the combined MR Star/PS4 installation, individual project units remain
-disabled for direct boot. `pi-project-mode.service` is the sole boot owner and
-starts only the selected mode. Useful commands are:
-
-```sh
-pi-project-mode status
-sudo pi-project-mode ps4
-sudo pi-project-mode mr-star
-sudo pi-project-mode ps4-wifi      # temporary normal Wi-Fi in PS4 mode
-sudo pi-project-mode ps4-hotspot   # restore hotspot in the current session
-```
-
-PS4 mode defaults to the local-only `ShubhPi-PS4` hotspot at `10.0.0.1` with
-two DHCP leases. It deliberately offers no DNS, gateway, forwarding, or
-Internet access. MR Star uses the same address on USB ECM instead; the two
-interfaces never own it simultaneously. See the detailed
-[dual-project handoff and safety guide](integration/PI_PROJECTS_HANDOFF.md)
-before adding another mode or service.
 
 The source tree retains the original mode helper for an existing multi-mode
 deployment. It is not installed by the portable TUI because the legacy modes
@@ -334,7 +292,6 @@ journalctl -u ps4-ffsds4-bridge.service -f
 bluetoothctl devices Connected
 cat /sys/class/udc/*/state
 cat /run/ps4-bridge/input-enabled
-pi-project-mode status              # combined installation only
 ```
 
 ### Works initially, then freezes after about eight minutes
@@ -394,18 +351,13 @@ For the primary mode, also verify on real hardware:
 5. Input-gate Off/On behavior without USB re-enumeration.
 6. Continuous operation for more than ten minutes.
 7. Cold boot with the DualSense initially disconnected.
-8. On a combined installation, both mode transitions, hotspot and temporary
-   Wi-Fi management, rollback, port 80, direct USB Ethernet, and one reboot in
-   each selected mode.
 
 ## Security
 
 - Authentication files stay root-owned and outside the repository.
 - The derived `ds4key.bin` is equally sensitive and must remain mode `0600`.
-- The web UI cannot read credentials. Privileged integration actions are
-  restricted to four exact `pi-project-mode` commands through sudoers.
-- The hotspot template contains only a derived-PSK placeholder. Never commit
-  the plaintext passphrase or the installed `/etc/pi-project-hotspot` files.
+- The web UI cannot read credentials and can only control the runtime input
+  gate and send bounded controller-test vibration effects.
 - Do not expose the dashboard directly to the public internet.
 - See [SECURITY.md](SECURITY.md) before publishing logs or filing an issue.
 

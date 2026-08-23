@@ -26,7 +26,7 @@ from typing import Iterable, Sequence
 
 
 PROJECT = "dualsense-ps4-bridge"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 FFSDS4_REVISION = "0827203660f59dfa80e36f9accf4aef0ea90a05e"
 SETUPTOOLS_VERSION = "75.8.2"
 SOURCE_ROOT = Path(__file__).resolve().parent
@@ -148,7 +148,6 @@ class InstallerConfig:
     install_dashboard: bool = True
     configure_boot: bool = True
     skip_platform_check: bool = False
-    defer_activation: bool = False
 
     @property
     def target_home(self) -> Path:
@@ -627,15 +626,6 @@ def enable_services(runner: Runner, dashboard: bool, *, start_bridge: bool) -> N
         runner.run(["systemctl", "enable", "--now", "ps5-controller-dashboard.service", "ps5-controller-tester.service", "nginx.service"])
 
 
-def defer_services(runner: Runner, dashboard: bool) -> None:
-    """Leave installed units dormant for an external mode manager."""
-    units = ["ps4-ffsds4-bridge.service"]
-    if dashboard:
-        units.extend(("ps5-controller-dashboard.service", "ps5-controller-tester.service"))
-    runner.run(["systemctl", "disable", "--now", *units], check=False)
-    runner.run(["systemctl", "enable", "--now", "bluetooth.service"])
-
-
 def perform_install(config: InstallerConfig, runner: Runner) -> None:
     CONSOLE.banner()
     CONSOLE.heading("Preflight")
@@ -683,11 +673,7 @@ def perform_install(config: InstallerConfig, runner: Runner) -> None:
         CONSOLE.info("Dashboard installation skipped")
 
     CONSOLE.step(10, total, "Enable services and verify startup")
-    if config.defer_activation:
-        defer_services(runner, config.install_dashboard)
-        CONSOLE.info("PS4 services installed but left dormant for a mode manager")
-    else:
-        enable_services(runner, config.install_dashboard, start_bridge=not reboot_required)
+    enable_services(runner, config.install_dashboard, start_bridge=not reboot_required)
 
     print()
     if runner.dry_run:
@@ -795,7 +781,6 @@ def collect_config(args: argparse.Namespace, interactive: bool) -> InstallerConf
         install_dashboard=dashboard,
         configure_boot=configure_boot,
         skip_platform_check=args.skip_platform_check,
-        defer_activation=args.defer_activation,
     )
 
 
@@ -856,7 +841,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-dashboard", action="store_true", help="Do not install Streamlit, the live tester, or nginx")
     parser.add_argument("--no-boot-config", action="store_true", help="Do not edit Raspberry Pi boot configuration")
     parser.add_argument("--skip-platform-check", action="store_true", help="Allow unsupported hardware after manual USB gadget verification")
-    parser.add_argument("--defer-activation", action="store_true", help="Install units without enabling or starting them; intended for an external mode manager")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
     return parser.parse_args(argv)
 

@@ -85,16 +85,6 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(["systemctl", "enable", "ps4-ffsds4-bridge.service"], commands)
         self.assertNotIn(["systemctl", "enable", "--now", "ps4-ffsds4-bridge.service"], commands)
 
-    def test_deferred_activation_leaves_ps4_units_disabled(self):
-        runner = mock.Mock()
-        installer.defer_services(runner, True)
-        commands = [call.args[0] for call in runner.run.call_args_list]
-        self.assertIn([
-            "systemctl", "disable", "--now", "ps4-ffsds4-bridge.service",
-            "ps5-controller-dashboard.service", "ps5-controller-tester.service",
-        ], commands)
-        self.assertNotIn(["systemctl", "disable", "--now", "usb-gadget.service"], commands)
-
     def test_python_install_bootstraps_a_real_setuptools(self):
         runner = mock.Mock()
         installer.install_python(runner, True)

@@ -1,2 +1,0 @@
-# Streamlit dashboards may only select one of the two predefined project modes.
-@PROJECT_USER@ ALL=(root) NOPASSWD: /usr/local/sbin/pi-project-mode mr-star, /usr/local/sbin/pi-project-mode ps4, /usr/local/sbin/pi-project-mode ps4-wifi, /usr/local/sbin/pi-project-mode ps4-hotspot

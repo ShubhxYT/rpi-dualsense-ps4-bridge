@@ -17,7 +17,6 @@ import streamlit.components.v1 as components
 
 from controller_input import ControllerReader
 from controller_vibration import ControllerVibration, VibrationError
-from mode_switch import ps4_network_state, request_mode, request_ps4_network
 
 SCAN_SECONDS = 8
 MAC_PATTERN = re.compile(r"^(?:Device\s+)?(?P<mac>(?:[0-9A-F]{2}:){5}[0-9A-F]{2})\s*(?P<name>.*)$", re.I)
@@ -361,71 +360,8 @@ def ps4_input_control() -> None:
     st.sidebar.caption("Defaults to enabled after every Pi reboot.")
 
 
-def set_ps4_session_network() -> None:
-    target = "wifi" if st.session_state.ps4_session_wifi else "hotspot"
-    ok, detail = request_ps4_network(target)
-    if ok:
-        st.session_state.ps4_network_message = detail
-        st.session_state.pop("ps4_network_error", None)
-    else:
-        st.session_state.ps4_session_wifi = not st.session_state.ps4_session_wifi
-        st.session_state.ps4_network_error = detail or "unknown error"
-
-
-def ps4_network_control() -> None:
-    current = ps4_network_state()
-    observed = st.session_state.get("ps4_network_observed")
-    if "ps4_session_wifi" not in st.session_state or (
-        current in ("wifi", "hotspot") and observed != current
-    ):
-        st.session_state.ps4_session_wifi = current == "wifi"
-    st.session_state.ps4_network_observed = current
-    st.sidebar.divider()
-    st.sidebar.subheader("PS4 management network")
-    st.sidebar.toggle(
-        "Use normal Wi-Fi for this session",
-        key="ps4_session_wifi",
-        on_change=set_ps4_session_network,
-        help=(
-            "On disables ShubhPi-PS4 and manually joins the previously active "
-            "Wi-Fi profile. This never changes the PS4 bridge or controller."
-        ),
-    )
-    if error := st.session_state.get("ps4_network_error"):
-        st.sidebar.error(f"Could not change networking: {error}")
-    elif current == "wifi":
-        st.sidebar.success("Normal Wi-Fi active (temporary)")
-        st.sidebar.caption(
-            "The hotspot returns automatically after reboot or after leaving "
-            "and re-entering PS4 mode."
-        )
-    elif current == "hotspot":
-        st.sidebar.success("Hotspot active: ShubhPi-PS4")
-        st.sidebar.caption("Switching this on will disconnect the hotspot client.")
-    else:
-        st.sidebar.warning("Management network is changing…")
-
-
-def project_mode_control() -> None:
-    st.sidebar.divider()
-    st.sidebar.subheader("Project mode")
-    st.sidebar.caption("Current mode: PS4 bridge")
-    if st.sidebar.button("Switch to MR Star", type="primary", use_container_width=True):
-        ok, detail = request_mode("mr-star")
-        if ok:
-            st.sidebar.success("Switching to MR Star…")
-            st.sidebar.info(
-                "The hotspot will disappear. Reconnect through normal Wi-Fi, "
-                "or use USB Ethernet at http://10.0.0.1/."
-            )
-        else:
-            st.sidebar.error(f"Could not switch modes: {detail or 'unknown error'}")
-
-
 live_connection_status()
 ps4_input_control()
-ps4_network_control()
-project_mode_control()
 state = controller_state()
 st.title("PS5 Controller")
 if state.connected:
@@ -437,7 +373,7 @@ elif state.mac:
         st.markdown(f'<div class="status-card disconnected"><b>● Pairing needed</b><br>{state.name} is not yet bonded to this Pi.</div>', unsafe_allow_html=True)
 else:
     st.markdown('<div class="status-card disconnected"><b>● No controller paired</b><br>Put the controller in pairing mode, then scan below.</div>', unsafe_allow_html=True)
-st.caption("Live connection status refreshes every 4 seconds. This does not modify the RGB-light project.")
+st.caption("Live connection status refreshes every 4 seconds.")
 
 _, info = bluetoothctl("show")
 if "Powered: yes" not in info:
